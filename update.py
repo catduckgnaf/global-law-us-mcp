@@ -61,7 +61,7 @@ def init() -> int:
     origin = git("remote", "get-url", "origin")
     if origin.removesuffix(".git") != UPSTREAM.removesuffix(".git"):
         raise SystemExit(f"origin is {origin}, not lexifina/global-law; refusing to manage this checkout")
-    log("checking out " + " ".join(JURIS + EXTRA))
+    log("corpora: " + " ".join(JURIS + EXTRA) + " (only ones not already here are downloaded)")
     countries("add", *JURIS, *EXTRA)
     if NO_FILES:
         countries("add", "--no-files", *NO_FILES)

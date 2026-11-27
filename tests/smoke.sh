@@ -34,9 +34,17 @@ echo "tools/list returned $(grep -o '"name": *"[a-z_]*"' /tmp/tools.out | wc -l)
 # shellcheck disable=SC2086
 curl -sS $H -H "mcp-session-id: $sid" http://127.0.0.1:18096/mcp \
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_jurisdictions","arguments":{}}}' > /tmp/jur.out
-grep -q 'puerto-rico' /tmp/jur.out || { echo "puerto-rico not listed"; head -c 2000 /tmp/jur.out; exit 1; }
-if grep -q -E 'united-states/|germany|france' /tmp/jur.out; then echo "jurisdictions outside the configured set are served"; head -c 2000 /tmp/jur.out; exit 1; fi
-echo "list_jurisdictions shows only the configured jurisdiction"
+# The tool also names corpora that are not checked out, so check the served list itself.
+python3 - /tmp/jur.out <<'PY'
+import json, sys
+raw = open(sys.argv[1]).read()
+data = [l[5:] for l in raw.splitlines() if l.startswith("data:")] or [raw]
+served = [c["path"] for c in json.loads(data[-1])["result"]["structuredContent"]["corpora"]]
+outside = [p for p in served if not p.startswith("puerto-rico/")]
+if not served or outside:
+    sys.exit(f"served corpora {served}; outside the configured set: {outside}")
+print(f"list_jurisdictions serves only the configured jurisdiction: {', '.join(served)}")
+PY
 
 # A restart reuses the checkout: no clone and no corpus download.
 docker restart "$NAME" >/dev/null
