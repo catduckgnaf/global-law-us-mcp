@@ -30,6 +30,27 @@ for t in search_law read_law list_jurisdictions; do
 done
 echo "tools/list returned $(grep -o '"name": *"[a-z_]*"' /tmp/tools.out | wc -l) names, including search_law, read_law, list_jurisdictions"
 
+# Only the configured jurisdiction is served.
+# shellcheck disable=SC2086
+curl -sS $H -H "mcp-session-id: $sid" http://127.0.0.1:18096/mcp \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_jurisdictions","arguments":{}}}' > /tmp/jur.out
+grep -q 'puerto-rico' /tmp/jur.out || { echo "puerto-rico not listed"; head -c 2000 /tmp/jur.out; exit 1; }
+if grep -q -E 'united-states/|germany|france' /tmp/jur.out; then echo "jurisdictions outside the configured set are served"; head -c 2000 /tmp/jur.out; exit 1; fi
+echo "list_jurisdictions shows only the configured jurisdiction"
+
+# A restart reuses the checkout: no clone and no corpus download.
+docker restart "$NAME" >/dev/null
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+i=0
+until curl -fsS http://127.0.0.1:18096/healthz >/dev/null 2>&1; do
+  i=$((i + 1)); [ "$i" -lt 60 ] || { echo "not healthy after restart"; exit 1; }
+  sleep 2
+done
+logs=$(docker logs --since "$since" "$NAME" 2>&1)
+if printf '%s' "$logs" | grep -q -E 'cloning|Checking out '; then echo "restart downloaded again:"; printf '%s\n' "$logs" | head -20; exit 1; fi
+printf '%s' "$logs" | grep -q 'Already checked out' || { echo "restart did not report the existing checkout"; printf '%s\n' "$logs" | head -20; exit 1; }
+echo "restart reused the checkout (healthy in about $((i * 2)) s, nothing downloaded)"
+
 # A mounted checkout is often owned by another user (copied from another machine); git must still read it.
 docker exec "$NAME" sh -c 'chown -R 4321:4321 /data/global-law && cd /data/global-law && git rev-parse --short HEAD' \
   || { echo "git cannot read a checkout owned by another user"; exit 1; }

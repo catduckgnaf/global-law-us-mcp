@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Clone or update a jurisdiction-limited checkout of lexifina/global-law.
 
-  update.py init     clone if missing, check out the configured corpora, serve only the configured jurisdictions
+  update.py init     clone if missing, check out the configured corpora (ones already here are not downloaded again),
+                     and serve only the configured jurisdictions and extra corpora
   update.py update   move the root to upstream main and advance every checked-out corpus to its new pin
 
 Exit code of `update`: 0 = nothing changed, 10 = the checkout moved (the server should restart), anything else = error.
@@ -64,7 +65,8 @@ def init() -> int:
     countries("add", *JURIS, *EXTRA)
     if NO_FILES:
         countries("add", "--no-files", *NO_FILES)
-    countries("only", *JURIS)
+    # Case law is served only when named, so the extra corpora are part of the served set too.
+    countries("only", *JURIS, *EXTRA, *NO_FILES)
     log(f"ready at {git('rev-parse', '--short=8', 'HEAD')}")
     return 0
 
