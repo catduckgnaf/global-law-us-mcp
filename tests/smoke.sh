@@ -29,3 +29,8 @@ for t in search_law read_law list_jurisdictions; do
   grep -q "\"$t\"" /tmp/tools.out || { echo "tool $t missing"; head -c 2000 /tmp/tools.out; exit 1; }
 done
 echo "tools/list returned $(grep -o '"name": *"[a-z_]*"' /tmp/tools.out | wc -l) names, including search_law, read_law, list_jurisdictions"
+
+# A mounted checkout is often owned by another user (copied from another machine); git must still read it.
+docker exec "$NAME" sh -c 'chown -R 4321:4321 /data/global-law && cd /data/global-law && git rev-parse --short HEAD' \
+  || { echo "git cannot read a checkout owned by another user"; exit 1; }
+echo "git reads a checkout owned by another user"
