@@ -20,7 +20,9 @@ for h in ${ALLOWED_HOSTS:-}; do hosts="$hosts --allowed-host $h"; done
 start() {
   # shellcheck disable=SC2086
   mcp-proxy --host 0.0.0.0 --port "$PORT" $hosts --cwd "$CLONE" --env HOME /tmp \
-    --env PYTHONDONTWRITEBYTECODE 1 -- sh "$CLONE/tools/mcp.sh" &
+    --env PYTHONDONTWRITEBYTECODE 1 \
+    --env GIT_CONFIG_COUNT 1 --env GIT_CONFIG_KEY_0 safe.directory --env GIT_CONFIG_VALUE_0 '*' \
+    -- sh "$CLONE/tools/mcp.sh" &
   PID=$!
   log "serving on :$PORT (mcp-proxy pid $PID): Streamable HTTP at /mcp, SSE at /sse"
 }

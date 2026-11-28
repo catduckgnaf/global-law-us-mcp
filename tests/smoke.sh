@@ -63,3 +63,17 @@ echo "restart reused the checkout (healthy in about $((i * 2)) s, nothing downlo
 docker exec "$NAME" sh -c 'chown -R 4321:4321 /data/global-law && cd /data/global-law && git rev-parse --short HEAD' \
   || { echo "git cannot read a checkout owned by another user"; exit 1; }
 echo "git reads a checkout owned by another user"
+# The server itself (started by mcp-proxy, which does not pass the container environment) must read it too.
+# shellcheck disable=SC2086
+sid=$(curl -sS -D - -o /dev/null $H http://127.0.0.1:18096/mcp \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' \
+  | tr -d '\r' | awk -F': ' 'tolower($1)=="mcp-session-id"{print $2}')
+# shellcheck disable=SC2086
+curl -sS -o /dev/null $H -H "mcp-session-id: $sid" http://127.0.0.1:18096/mcp -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+# shellcheck disable=SC2086
+curl -sS $H -H "mcp-session-id: $sid" http://127.0.0.1:18096/mcp \
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_jurisdictions","arguments":{}}}' > /tmp/jur2.out
+if grep -q '"isError": *true' /tmp/jur2.out || ! grep -q 'puerto-rico/' /tmp/jur2.out; then
+  echo "server cannot read a checkout owned by another user:"; head -c 1000 /tmp/jur2.out; exit 1
+fi
+echo "server reads a checkout owned by another user"
