@@ -41,7 +41,8 @@ import json, sys
 raw = open(sys.argv[1]).read()
 data = [l[5:] for l in raw.splitlines() if l.startswith("data:")] or [raw]
 served = [c["path"] for c in json.loads(data[-1])["result"]["structuredContent"]["corpora"]]
-outside = [p for p in served if not p.startswith("puerto-rico/")]
+# Upstream nests Puerto Rico under united-states/ (united-states/puerto-rico/acts); accept either layout.
+outside = [p for p in served if "puerto-rico" not in p.split("/")]
 if not served or outside:
     sys.exit(f"served corpora {served}; outside the configured set: {outside}")
 print(f"list_jurisdictions serves only the configured jurisdiction: {', '.join(served)}")
