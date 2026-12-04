@@ -5,7 +5,8 @@
 set -eu
 IMAGE="$1"
 NAME="glmcp-smoke-$$"
-docker run -d --name "$NAME" -p 18096:8096 -e JURISDICTIONS="puerto-rico" -e ALLOWED_HOSTS="127.0.0.1:18096 localhost:18096" "$IMAGE" >/dev/null
+# MCP_PROXY_AUTH_TOKEN is passed empty, as Unraid does for an unset template variable.
+docker run -d --name "$NAME" -p 18096:8096 -e MCP_PROXY_AUTH_TOKEN= -e JURISDICTIONS="puerto-rico" -e ALLOWED_HOSTS="127.0.0.1:18096 localhost:18096" "$IMAGE" >/dev/null
 trap 'docker logs "$NAME" | tail -40; docker rm -f "$NAME" >/dev/null 2>&1' EXIT
 
 i=0
