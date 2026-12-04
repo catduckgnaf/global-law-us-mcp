@@ -11,6 +11,10 @@ PID=""
 
 log() { echo "[global-law-us] $*"; }
 
+# Unraid passes every template variable, so an unset token arrives as MCP_PROXY_AUTH_TOKEN="".
+# mcp-proxy 0.15 treats an empty string as a token and refuses to start; empty means "no auth".
+if [ -z "${MCP_PROXY_AUTH_TOKEN:-}" ]; then unset MCP_PROXY_AUTH_TOKEN; fi
+
 python3 /app/update.py init || { log "initial checkout failed"; exit 1; }
 
 hosts=""

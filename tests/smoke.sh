@@ -5,7 +5,8 @@
 set -eu
 IMAGE="$1"
 NAME="glmcp-smoke-$$"
-docker run -d --name "$NAME" -p 18096:8096 -e JURISDICTIONS="puerto-rico" -e ALLOWED_HOSTS="127.0.0.1:18096 localhost:18096" "$IMAGE" >/dev/null
+# MCP_PROXY_AUTH_TOKEN is passed empty, as Unraid does for an unset template variable.
+docker run -d --name "$NAME" -p 18096:8096 -e MCP_PROXY_AUTH_TOKEN= -e JURISDICTIONS="puerto-rico" -e ALLOWED_HOSTS="127.0.0.1:18096 localhost:18096" "$IMAGE" >/dev/null
 trap 'docker logs "$NAME" | tail -40; docker rm -f "$NAME" >/dev/null 2>&1' EXIT
 
 i=0
@@ -40,7 +41,8 @@ import json, sys
 raw = open(sys.argv[1]).read()
 data = [l[5:] for l in raw.splitlines() if l.startswith("data:")] or [raw]
 served = [c["path"] for c in json.loads(data[-1])["result"]["structuredContent"]["corpora"]]
-outside = [p for p in served if not p.startswith("puerto-rico/")]
+# Upstream nests Puerto Rico under united-states/ (united-states/puerto-rico/acts); accept either layout.
+outside = [p for p in served if "puerto-rico" not in p.split("/")]
 if not served or outside:
     sys.exit(f"served corpora {served}; outside the configured set: {outside}")
 print(f"list_jurisdictions serves only the configured jurisdiction: {', '.join(served)}")
