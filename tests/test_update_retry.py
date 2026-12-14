@@ -172,6 +172,39 @@ class CatchUpTest(unittest.TestCase):
         self.assertEqual(self.flag(C), "-")
         self.assertEqual(update.update(), 0)
 
+    def test_narrow_name_does_not_retry_unrelated_uninitialized_corpus(self):
+        # The scan is scoped to the top folder (united-states), but only united-states/federal is configured.
+        self.clone_root(init=(A,))
+        with mock.patch.object(update, "JURIS", ["united-states/federal"]):
+            self.assertEqual(update.out_of_step(update.top_dirs()), {})
+            self.assertEqual(update.update(), 0)  # B is not served here, so it is not an error
+        self.assertEqual(self.flag(B), "-")
+
+    def test_narrow_name_still_retries_its_own_uninitialized_corpus(self):
+        self.clone_root(init=(A,))
+        with mock.patch.object(update, "JURIS", ["united-states/california"]):
+            self.assertEqual(update.update(), 10)
+        self.assertEqual(self.sub_head(B), self.pins[B])
+        self.assertEqual(self.flag(C), "-")
+
+    def test_wanted_follows_the_names(self):
+        with mock.patch.object(update, "JURIS", ["united-states/federal", "california"]):
+            self.assertTrue(update.wanted(A))
+            self.assertTrue(update.wanted(B))  # a state by its own folder name
+            self.assertFalse(update.wanted("united-states/connecticut/acts"))
+            self.assertFalse(update.wanted(C))
+        with mock.patch.object(update, "JURIS", ["united-states"]), \
+                mock.patch.object(update, "EXTRA", [C]):
+            self.assertTrue(update.wanted(B))
+            self.assertTrue(update.wanted(C))
+            self.assertFalse(update.wanted("united-states/california/caselaw"))
+        with mock.patch.object(update, "JURIS", ["united-states"]), \
+                mock.patch.object(update, "EXTRA", ["united-states/caselaw"]):
+            self.assertTrue(update.wanted("united-states/california/caselaw"))
+        with mock.patch.object(update, "JURIS", ["united-states"]), \
+                mock.patch.object(update, "NO_FILES", ["united-states/connecticut/acts"]):
+            self.assertFalse(update.wanted(C))  # a name that does not ask for case law does not take it in
+
     def test_never_initialized_corpus_that_cannot_be_fetched_returns_1(self):
         self.clone_root(init=(A,))
         self.hide(B)

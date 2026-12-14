@@ -72,17 +72,34 @@ def init() -> int:
     return 0
 
 
-def wanted(path: str) -> bool:
-    """Whether a corpus that is not checked out should be: everything in scope except case law no name asks for
-    (the rule of tools/countries.py: `add united-states` does not fetch case law, `add connecticut/caselaw` does)."""
-    if "caselaw" not in path:
+GENERIC_LEVELS = {"national", "federal", "bund", "uk", "central", "state", "acts", "statutes"}  # as in tools/law.py
+
+
+def covers(name: str, path: str) -> bool:
+    """Whether a configured name takes in a corpus path, as tools/law.py matches() does for folder names: the corpus
+    itself, a folder inside it, a level or country above it, or a state or city by its own folder name."""
+    plain = name.strip("/").lower()
+    if not plain:
+        return False
+    if path == plain or path.startswith(plain + "/") or plain.startswith(path + "/"):
         return True
+    return plain not in GENERIC_LEVELS and plain in path.split("/")[1:-1]
+
+
+def wanted(path: str) -> bool:
+    """Whether a corpus that is not checked out should be: one a configured name takes in, except case law that no
+    name asks for (the rule of tools/countries.py: `add united-states` does not fetch case law,
+    `add connecticut/caselaw` does). The status scan is scoped to the top folders of the names, so it also sees
+    corpora that a narrower name (`united-states/federal`) does not take in: `countries.py add` would never fetch
+    those, so retrying them would report an error on every update."""
+    if "caselaw" not in path:
+        return any(covers(name, path) for name in JURIS + EXTRA + NO_FILES)
     for name in EXTRA + NO_FILES:
         plain = name.strip("/").lower()
+        if not re.search(r"(^|/)case-?law(/|$)", plain):
+            continue  # a name that does not ask for case law does not take it in
         above = re.sub(r"/?case-?law(/.*)?$", "", plain)
-        if "case" in plain and "law" in plain and (not above or path.startswith(above + "/") or path == above):
-            return True
-        if path == plain or path.startswith(plain + "/"):
+        if not above or covers(above, path) or covers(plain, path):
             return True
     return False
 
