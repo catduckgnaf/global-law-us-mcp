@@ -157,6 +157,7 @@ class CatchUpTest(unittest.TestCase):
         self.clone_root()
         new = self.move(A)
         self.hide(A)
+        run("pull", "-q", "--no-recurse-submodules", cwd=self.clone)  # the earlier failed run had already moved the root
         self.assertEqual(update.update(), 1)
         self.assertEqual(update.update(), 1)
         self.unhide(A)
