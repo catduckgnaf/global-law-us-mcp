@@ -181,16 +181,16 @@ def checkout_overlay(pins: dict[str, str]) -> list[str]:
     return failed
 
 
-def apply_overlay(previous: dict[str, str] | None = None) -> bool:
-    """Bring the overlay commit in line with the overlay repos; whether HEAD changed."""
+def apply_overlay(previous: dict[str, str] | None = None) -> list[str]:
+    """Bring the overlay commit in line with the overlay repos and check each corpus out at its pin, also when the
+    commit needs no change (a gitlink left uninitialized by an earlier failure). Returns the paths that could not be
+    checked out."""
     base = upstream_base()
     previous = overlay_pins(base) if previous is None else previous
     stale, pins = overlay_stale(base, previous)
-    if not stale:
-        return False
-    build_overlay(base, pins)
-    checkout_overlay(pins)
-    return True
+    if stale:
+        build_overlay(base, pins)
+    return checkout_overlay(pins)
 
 
 def init() -> int:
@@ -207,7 +207,9 @@ def init() -> int:
         countries("add", "--no-files", *NO_FILES)
     # The overlay commit comes before `only`: countries.py reads the corpora from HEAD's gitlinks and .gitmodules, so a
     # corpus recorded there is served although manifest.json does not list it.
-    apply_overlay()
+    failed = apply_overlay()
+    if failed:  # recorded in the root but not on disk: do not report ready, the entrypoint stops and a restart retries
+        raise SystemExit("overlay corpora could not be checked out: " + ", ".join(failed))
     overlay = list(overlay_pins(upstream_base()))
     # Case law is served only when named, so the extra corpora are part of the served set too.
     countries("only", *JURIS, *EXTRA, *NO_FILES, *overlay)

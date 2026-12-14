@@ -167,6 +167,29 @@ class OverlayTest(unittest.TestCase):
         os.rename(self.corpus, str(self.corpus) + ".gone")
         self.assertEqual(up.checkout_overlay({OVERLAY_PATH: self.corpus_sha}), [OVERLAY_PATH])
 
+    def test_init_fails_when_the_overlay_cannot_be_checked_out(self):
+        up = self.load()
+        up.countries = lambda *args: None  # the fixture upstream has no tools/countries.py
+        up.remote_head = lambda url: self.corpus_sha  # the pin is readable, the clone is not
+        os.rename(self.corpus, str(self.corpus) + ".gone")
+        with self.assertRaises(SystemExit) as raised:
+            up.init()
+        self.assertIn(OVERLAY_PATH, str(raised.exception))
+        self.assertEqual(self.gitlinks()[OVERLAY_PATH], self.corpus_sha)  # recorded, not on disk
+        self.assertEqual(up.out_of_step(["united-states"]), {OVERLAY_PATH: "-"})
+
+    def test_init_retries_an_uninitialized_overlay_when_the_commit_needs_no_change(self):
+        up = self.load()
+        up.countries = lambda *args: None
+        up.remote_head = lambda url: self.corpus_sha
+        os.rename(self.corpus, str(self.corpus) + ".gone")
+        with self.assertRaises(SystemExit):
+            up.init()
+        os.rename(str(self.corpus) + ".gone", self.corpus)
+        self.assertEqual(up.init(), 0)  # the overlay commit already matches: only the checkout is retried
+        self.assertTrue((self.clone / OVERLAY_PATH / "README.md").exists())
+        self.assertEqual(up.out_of_step(["united-states"]), {})
+
     def test_malformed_entry_ignored(self):
         up = self.load(OVERLAY_CORPORA="nonsense a=b")
         self.assertEqual(up.OVERLAYS, {"a": "b"})
