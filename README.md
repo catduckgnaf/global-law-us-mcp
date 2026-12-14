@@ -12,7 +12,7 @@ This project is not affiliated with Lexifina. The law text stays under each upst
 docker run -d --name global-law-us-mcp \
   -p 8096:8096 \
   -v /path/to/appdata/global-law-us-mcp:/data \
-  -e ALLOWED_HOSTS="192.168.1.10:8096" \
+  -e ALLOWED_HOSTS="myserver:8096" \
   ghcr.io/catduckgnaf/global-law-us-mcp:latest
 ```
 
@@ -30,16 +30,20 @@ On Unraid, install **Global Law US MCP** from Community Applications after addin
 | `EXTRA_CORPORA` | empty | More corpora to check out, usually case law, for example `united-states/connecticut/caselaw united-states/supreme-court/caselaw`. Case law is only added when named. |
 | `NO_FILES_CORPORA` | empty | Corpora to add as history only (`countries.py add --no-files`), which is much faster for very large case law sets. |
 | `UPDATE_INTERVAL_HOURS` | `24` | How often the checkout follows upstream `main`. The server restarts after an update that moved anything. `0` disables updates. |
-| `ALLOWED_HOSTS` | empty | Space-separated `host:port` values clients use to reach the server, for example `192.168.1.10:8096 tower:8096`. Required for access from other machines. |
+| `ALLOWED_HOSTS` | empty | Space-separated `host:port` values clients use to reach the server, for example `myserver:8096 tower:8096`. Required for access from other machines. |
 | `MCP_PROXY_AUTH_TOKEN` | empty | Optional shared bearer token. When set, every request needs `Authorization: Bearer <token>`. |
 | `PORT` | `8096` | Port inside the container. |
 | `GLOBAL_LAW_DIR` | `/data/global-law` | Checkout location inside the container. |
+| `OVERLAY_CORPORA` | `united-states/federal/sentencing-guidelines=https://github.com/catduckgnaf/united-states-sentencing-guidelines-law.git` | Space-separated `path=url` pairs of extra corpora served on top of upstream. An empty value turns the overlay off. |
+| `GLOBAL_LAW_UPSTREAM` | `https://github.com/lexifina/global-law.git` | Upstream root repository. Change it only to follow a mirror or fork. |
 
 There is no built-in TLS or user management. Keep it on a trusted network, set a token, or put it behind a reverse proxy.
 
 ## How updates work
 
 `update.py update` fetches upstream `main` (shallow), resets the root to it and advances every corpus that is already checked out to its new pinned commit. Corpora you never checked out stay out. A failed update keeps serving the previous checkout and logs the reason. Every run also retries corpora that are behind or missing in the checkout even when upstream did not move, so a run that failed partway is finished by the next one (exit 10 when any corpus advanced, 1 when some remain out of step).
+
+**Overlay corpus.** The image also serves the U.S. Sentencing Guidelines, which are not part of upstream `lexifina/global-law`. They live in their own repository, [united-states-sentencing-guidelines-law](https://github.com/catduckgnaf/united-states-sentencing-guidelines-law), built from the official source, ussc.gov. After each reset to upstream, the updater makes one local commit that records the corpus as a submodule at `united-states/federal/sentencing-guidelines`, pinned to the current `main` of that repository. The corpus follows that repository's `main` at every update, and the server restarts when it moves. Search it with `search_law`, or look up a provision with `find_provision`, for example `USSG §2D1.1`. If upstream ever lists the same path itself, upstream's entry is used and the overlay is skipped. If the corpus repository cannot be reached, the update keeps the previous pin. If the corpus cannot be checked out at first start, `init` fails and the container stops instead of serving without it; the next start retries the checkout. If the corpus cannot be checked out during an update, the update does not report success: the corpus counts as out of step, the run exits 1 (or 10 when something else moved), and the next update retries it. Set `OVERLAY_CORPORA` to an empty string to turn the overlay off. The overlay is a local commit only and is never pushed anywhere.
 
 ## Tools
 

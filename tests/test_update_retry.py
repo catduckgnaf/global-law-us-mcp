@@ -83,7 +83,7 @@ class CatchUpTest(unittest.TestCase):
             run("update-index", "--add", "--cacheinfo", f"160000,{sha},{path}", cwd=self.up)
         run("commit", "-q", "-m", "upstream 0", cwd=self.up)
         patches = {
-            "CLONE": self.clone, "JURIS": ["united-states"], "EXTRA": [], "NO_FILES": [],
+            "CLONE": self.clone, "OVERLAYS": {}, "JURIS": ["united-states"], "EXTRA": [], "NO_FILES": [],
             "GIT": ["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always", "-c", "safe.directory=*"],
         }
         for name, value in patches.items():
