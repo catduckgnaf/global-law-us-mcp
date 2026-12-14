@@ -168,12 +168,17 @@ def build_overlay(base: str, pins: dict[str, str]) -> None:
     log(f"overlay commit on {base[:8]}: " + ", ".join(f"{p} {s[:8]}" for p, s in pins.items()))
 
 
-def checkout_overlay(pins: dict[str, str]) -> None:
+def checkout_overlay(pins: dict[str, str]) -> list[str]:
+    """Check out each overlay corpus at its pin. Returns the paths that failed: they stay uninitialized (`-`), which
+    out_of_step() reports and catch_up() retries, so update never reports success with the corpus missing."""
+    failed = []
     for path in pins:
         git("submodule", "sync", "--", path, check=False)
         out = git("submodule", "update", "--init", "--filter=blob:none", "--", path, check=False)
         if git("-C", path, "rev-parse", "HEAD", check=False) != pins[path]:
             log(f"overlay {path}: checkout failed, will retry at the next update: {out[-300:]}")
+            failed.append(path)
+    return failed
 
 
 def apply_overlay(previous: dict[str, str] | None = None) -> bool:
@@ -210,34 +215,112 @@ def init() -> int:
     return 0
 
 
+GENERIC_LEVELS = {"national", "federal", "bund", "uk", "central", "state", "acts", "statutes"}  # as in tools/law.py
+
+
+def covers(name: str, path: str) -> bool:
+    """Whether a configured name takes in a corpus path, as tools/law.py matches() does for folder names: the corpus
+    itself, a folder inside it, a level or country above it, or a state or city by its own folder name."""
+    plain = name.strip("/").lower()
+    if not plain:
+        return False
+    if path == plain or path.startswith(plain + "/") or plain.startswith(path + "/"):
+        return True
+    return plain not in GENERIC_LEVELS and plain in path.split("/")[1:-1]
+
+
+def wanted(path: str) -> bool:
+    """Whether a corpus that is not checked out should be: one a configured name takes in, except case law that no
+    name asks for (the rule of tools/countries.py: `add united-states` does not fetch case law,
+    `add connecticut/caselaw` does). The status scan is scoped to the top folders of the names, so it also sees
+    corpora that a narrower name (`united-states/federal`) does not take in: `countries.py add` would never fetch
+    those, so retrying them would report an error on every update."""
+    if path in OVERLAYS:
+        return True  # served whatever names are configured
+    if "caselaw" not in path:
+        return any(covers(name, path) for name in JURIS + EXTRA + NO_FILES)
+    for name in JURIS + EXTRA + NO_FILES:
+        plain = name.strip("/").lower()
+        if not re.search(r"(^|/)case-?law(/|$)", plain):
+            continue  # a name that does not ask for case law does not take it in
+        above = re.sub(r"/?case-?law(/.*)?$", "", plain)
+        if not above or covers(above, path) or covers(plain, path):
+            return True
+    return False
+
+
+def out_of_step(scope: list[str]) -> dict[str, str]:
+    """Corpora in scope whose checkout is not at the pin of the root: behind or ahead (+), merge conflict (U), or
+    never checked out (-) although configured. Path -> status character."""
+    found = {}
+    for line in git("submodule", "status", "--", *scope).splitlines():
+        flag, fields = line[:1], line.split()
+        if flag in "+U" and len(fields) > 1:
+            found[fields[1]] = flag
+        elif flag == "-" and len(fields) > 1 and wanted(fields[1]):
+            found[fields[1]] = flag
+    return found
+
+
+def catch_up(scope: list[str]) -> tuple[list[str], dict[str, str]]:
+    """Advance every corpus that is out of step with the root, whatever moved the root: the previous run may have
+    failed after the root reached upstream. Returns the corpora that advanced and the ones still out of step."""
+    todo = out_of_step(scope)
+    log(f"corpora out of step: {len(todo)}")
+    if not todo:
+        return [], {}
+    behind = [p for p, flag in todo.items() if flag in "+U"]
+    if behind:
+        git("submodule", "update", "--jobs", "3", "--", *behind, check=False)
+        # One corpus that cannot be fetched can stop the others in a batch: give each one still behind its own try.
+        for path in sorted(set(behind) & set(out_of_step(scope))):
+            git("submodule", "update", "--", path, check=False)
+    for path in sorted(p for p, flag in todo.items() if flag == "-" and p in OVERLAYS):
+        git("submodule", "sync", "--", path, check=False)
+        out = git("submodule", "update", "--init", "--filter=blob:none", "--", path, check=False)
+        if path in out_of_step(scope):
+            log(f"overlay {path}: still not checked out: {out[-300:]}")
+    if any(flag == "-" and p not in OVERLAYS for p, flag in todo.items()):
+        try:  # downloads only what is not checked out; it exits non-zero when every one of them failed
+            countries("add", *JURIS, *EXTRA)
+            if NO_FILES:
+                countries("add", "--no-files", *NO_FILES)
+        except SystemExit as err:
+            log(str(err))
+    left = out_of_step(scope)
+    if left:
+        log("still out of step: " + ", ".join(sorted(left)))
+    return sorted(set(todo) - set(left)), left
+
+
 def update() -> int:
     before = git("rev-parse", "HEAD")
     base = upstream_base()
     previous = overlay_pins(base)
     git("fetch", "--depth=1", "--filter=blob:none", "origin", "main")
     after = git("rev-parse", "FETCH_HEAD")
+    moved = False
     if after == base:
+        log(f"root unchanged at {base[:8]}")
         stale, pins = overlay_stale(base, previous)
-        if not stale:
-            log(f"root unchanged at {base[:8]}")
-            return 0
-        build_overlay(base, pins)
-        checkout_overlay(pins)
-        log(f"overlay changed on root {base[:8]}")
+        if stale:  # an overlay repo moved (or the overlay was never made): one local commit on the same root
+            build_overlay(base, pins)
+            checkout_overlay(pins)
+            log(f"overlay changed on root {base[:8]}")
+            moved = True
     else:
         git("reset", "--hard", "--no-recurse-submodules", "FETCH_HEAD")
         apply_overlay(previous)
         log(f"root {base[:8]} -> {after[:8]}")
-    scope = top_dirs() or JURIS
-    todo = [l for l in git("submodule", "status", "--", *scope).splitlines() if l[:1] == "+"]
-    log(f"{before[:8]} -> {git('rev-parse', 'HEAD')[:8]}; corpora to advance: {len(todo)}")
-    if todo:
-        git("submodule", "update", "--jobs", "3", "--", *[l.split()[1] for l in todo], check=False)
-    left = [l.split()[1] for l in git("submodule", "status", "--", *scope).splitlines() if l[:1] in "+U"]
-    if left:
-        log("still out of step: " + ", ".join(left))
-        return 1
-    return 10  # the root or an overlay pin moved: the server code (tools/) or the pins changed, so restart it
+        moved = True
+    # Also when nothing moved: a run that failed after the reset leaves the root at upstream and corpora behind, and an
+    # overlay corpus whose checkout failed shows as never checked out.
+    advanced, left = catch_up(top_dirs() or JURIS)
+    if advanced:
+        log("advanced: " + ", ".join(advanced))
+    if moved or advanced or git("rev-parse", "HEAD") != before:
+        return 10  # the root, an overlay pin or a corpus moved: the server code (tools/) or the data changed, so restart it
+    return 1 if left else 0  # nothing moved: still behind is an error, already current is not
 
 
 if __name__ == "__main__":

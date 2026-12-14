@@ -1,6 +1,7 @@
 """Tests for update.py with local repositories only (no network). Run: python3 -m unittest discover -s tests -v"""
 import importlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,7 @@ class OverlayTest(unittest.TestCase):
         self.up_sha = commit_file(self.up, "manifest.json", "{}\n", "upstream 1")
         self.clone.parent.mkdir()
         run("clone", "-q", str(self.up), str(self.clone))
+        run("submodule", "update", "--init", "-q", "--", "united-states/federal/code", cwd=self.clone)
         self.env = {"GLOBAL_LAW_DIR": str(self.clone), "GLOBAL_LAW_UPSTREAM": str(self.up),
                     "GLOBAL_LAW_ALLOW_FILE_PROTOCOL": "1", "JURISDICTIONS": "united-states",
                     "OVERLAY_CORPORA": f"{OVERLAY_PATH}={self.corpus}"}
@@ -139,6 +141,31 @@ class OverlayTest(unittest.TestCase):
         self.assertEqual(self.head(), run("rev-parse", "main", cwd=self.up))
         self.assertEqual(self.gitlinks()[OVERLAY_PATH], run("rev-parse", "HEAD:" + OVERLAY_PATH, cwd=self.up))
         self.assertNotIn(str(self.corpus), self.modules())
+
+    def lose_checkout(self):
+        """Leave the overlay corpus recorded in the root but never checked out (`-` in submodule status), as after a
+        failed checkout."""
+        run("submodule", "deinit", "-f", "--", OVERLAY_PATH, cwd=self.clone)
+        shutil.rmtree(self.clone / ".git" / "modules" / OVERLAY_PATH, ignore_errors=True)
+        self.assertEqual(run("submodule", "status", "--", OVERLAY_PATH, cwd=self.clone)[:1], "-")
+
+    def test_failed_overlay_checkout_is_not_reported_as_success(self):
+        up = self.overlay()
+        self.lose_checkout()
+        gone = str(self.corpus) + ".gone"
+        os.rename(self.corpus, gone)
+        self.assertEqual(up.update(), 1)  # not 0: the corpus is missing
+        self.assertEqual(up.out_of_step(["united-states"]), {OVERLAY_PATH: "-"})
+        os.rename(gone, self.corpus)
+        self.assertEqual(up.update(), 10)  # the retry restores it and asks for a restart
+        self.assertTrue((self.clone / OVERLAY_PATH / "README.md").exists())
+        self.assertEqual(up.update(), 0)
+
+    def test_checkout_overlay_returns_the_paths_that_failed(self):
+        up = self.load()
+        up.build_overlay(self.up_sha, {OVERLAY_PATH: self.corpus_sha})
+        os.rename(self.corpus, str(self.corpus) + ".gone")
+        self.assertEqual(up.checkout_overlay({OVERLAY_PATH: self.corpus_sha}), [OVERLAY_PATH])
 
     def test_malformed_entry_ignored(self):
         up = self.load(OVERLAY_CORPORA="nonsense a=b")
