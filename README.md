@@ -39,7 +39,7 @@ There is no built-in TLS or user management. Keep it on a trusted network, set a
 
 ## How updates work
 
-`update.py update` fetches upstream `main` (shallow), resets the root to it and advances every corpus that is already checked out to its new pinned commit. Corpora you never checked out stay out. A failed update keeps serving the previous checkout and logs the reason.
+`update.py update` fetches upstream `main` (shallow), resets the root to it and advances every corpus that is already checked out to its new pinned commit. Corpora you never checked out stay out. A failed update keeps serving the previous checkout and logs the reason. Every run also retries corpora that are behind or missing in the checkout even when upstream did not move, so a run that failed partway is finished by the next one (exit 10 when any corpus advanced, 1 when some remain out of step).
 
 ## Tools
 
