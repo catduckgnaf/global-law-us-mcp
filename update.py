@@ -94,7 +94,7 @@ def wanted(path: str) -> bool:
     those, so retrying them would report an error on every update."""
     if "caselaw" not in path:
         return any(covers(name, path) for name in JURIS + EXTRA + NO_FILES)
-    for name in EXTRA + NO_FILES:
+    for name in JURIS + EXTRA + NO_FILES:
         plain = name.strip("/").lower()
         if not re.search(r"(^|/)case-?law(/|$)", plain):
             continue  # a name that does not ask for case law does not take it in

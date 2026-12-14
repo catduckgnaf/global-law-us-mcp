@@ -205,6 +205,19 @@ class CatchUpTest(unittest.TestCase):
                 mock.patch.object(update, "NO_FILES", ["united-states/connecticut/acts"]):
             self.assertFalse(update.wanted(C))  # a name that does not ask for case law does not take it in
 
+    def test_case_law_named_through_jurisdictions_is_wanted_and_retried(self):
+        with mock.patch.object(update, "JURIS", ["united-states", C]):
+            self.assertTrue(update.wanted(C))
+        with mock.patch.object(update, "JURIS", ["united-states", "united-states/caselaw"]):
+            self.assertTrue(update.wanted(C))
+        with mock.patch.object(update, "JURIS", ["united-states"]):
+            self.assertFalse(update.wanted(C))
+        self.clone_root(init=(A, B))
+        with mock.patch.object(update, "JURIS", ["united-states", C]):
+            self.assertEqual(update.out_of_step(update.top_dirs()).get(C), "-")
+            self.assertEqual(update.update(), 10)
+        self.assertEqual(self.sub_head(C), self.pins[C])
+
     def test_never_initialized_corpus_that_cannot_be_fetched_returns_1(self):
         self.clone_root(init=(A,))
         self.hide(B)
