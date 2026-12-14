@@ -19,6 +19,7 @@ Standard library only.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -71,24 +72,94 @@ def init() -> int:
     return 0
 
 
+GENERIC_LEVELS = {"national", "federal", "bund", "uk", "central", "state", "acts", "statutes"}  # as in tools/law.py
+
+
+def covers(name: str, path: str) -> bool:
+    """Whether a configured name takes in a corpus path, as tools/law.py matches() does for folder names: the corpus
+    itself, a folder inside it, a level or country above it, or a state or city by its own folder name."""
+    plain = name.strip("/").lower()
+    if not plain:
+        return False
+    if path == plain or path.startswith(plain + "/") or plain.startswith(path + "/"):
+        return True
+    return plain not in GENERIC_LEVELS and plain in path.split("/")[1:-1]
+
+
+def wanted(path: str) -> bool:
+    """Whether a corpus that is not checked out should be: one a configured name takes in, except case law that no
+    name asks for (the rule of tools/countries.py: `add united-states` does not fetch case law,
+    `add connecticut/caselaw` does). The status scan is scoped to the top folders of the names, so it also sees
+    corpora that a narrower name (`united-states/federal`) does not take in: `countries.py add` would never fetch
+    those, so retrying them would report an error on every update."""
+    if "caselaw" not in path:
+        return any(covers(name, path) for name in JURIS + EXTRA + NO_FILES)
+    for name in JURIS + EXTRA + NO_FILES:
+        plain = name.strip("/").lower()
+        if not re.search(r"(^|/)case-?law(/|$)", plain):
+            continue  # a name that does not ask for case law does not take it in
+        above = re.sub(r"/?case-?law(/.*)?$", "", plain)
+        if not above or covers(above, path) or covers(plain, path):
+            return True
+    return False
+
+
+def out_of_step(scope: list[str]) -> dict[str, str]:
+    """Corpora in scope whose checkout is not at the pin of the root: behind or ahead (+), merge conflict (U), or
+    never checked out (-) although configured. Path -> status character."""
+    found = {}
+    for line in git("submodule", "status", "--", *scope).splitlines():
+        flag, fields = line[:1], line.split()
+        if flag in "+U" and len(fields) > 1:
+            found[fields[1]] = flag
+        elif flag == "-" and len(fields) > 1 and wanted(fields[1]):
+            found[fields[1]] = flag
+    return found
+
+
+def catch_up(scope: list[str]) -> tuple[list[str], dict[str, str]]:
+    """Advance every corpus that is out of step with the root, whatever moved the root: the previous run may have
+    failed after the root reached upstream. Returns the corpora that advanced and the ones still out of step."""
+    todo = out_of_step(scope)
+    log(f"corpora out of step: {len(todo)}")
+    if not todo:
+        return [], {}
+    behind = [p for p, flag in todo.items() if flag in "+U"]
+    if behind:
+        git("submodule", "update", "--jobs", "3", "--", *behind, check=False)
+        # One corpus that cannot be fetched can stop the others in a batch: give each one still behind its own try.
+        for path in sorted(set(behind) & set(out_of_step(scope))):
+            git("submodule", "update", "--", path, check=False)
+    if any(flag == "-" for flag in todo.values()):
+        try:  # downloads only what is not checked out; it exits non-zero when every one of them failed
+            countries("add", *JURIS, *EXTRA)
+            if NO_FILES:
+                countries("add", "--no-files", *NO_FILES)
+        except SystemExit as err:
+            log(str(err))
+    left = out_of_step(scope)
+    if left:
+        log("still out of step: " + ", ".join(sorted(left)))
+    return sorted(set(todo) - set(left)), left
+
+
 def update() -> int:
     before = git("rev-parse", "HEAD")
     git("fetch", "--depth=1", "--filter=blob:none", "origin", "main")
     after = git("rev-parse", "FETCH_HEAD")
-    if before == after:
+    moved = before != after
+    if moved:
+        git("reset", "--hard", "--no-recurse-submodules", "FETCH_HEAD")
+        log(f"root {before[:8]} -> {after[:8]}")
+    else:
         log(f"root unchanged at {before[:8]}")
-        return 0
-    git("reset", "--hard", "--no-recurse-submodules", "FETCH_HEAD")
-    scope = top_dirs() or JURIS
-    todo = [l for l in git("submodule", "status", "--", *scope).splitlines() if l[:1] == "+"]
-    log(f"root {before[:8]} -> {after[:8]}; corpora to advance: {len(todo)}")
-    if todo:
-        git("submodule", "update", "--jobs", "3", "--", *[l.split()[1] for l in todo], check=False)
-    left = [l.split()[1] for l in git("submodule", "status", "--", *scope).splitlines() if l[:1] in "+U"]
-    if left:
-        log("still out of step: " + ", ".join(left))
-        return 1
-    return 10  # the root moved: the server code (tools/) or the pins changed, so restart it
+    # Also when the root did not move: a run that failed after the reset leaves the root at upstream and corpora behind.
+    advanced, left = catch_up(top_dirs() or JURIS)
+    if advanced:
+        log("advanced: " + ", ".join(advanced))
+    if moved or advanced:
+        return 10  # the root or a corpus moved: the server code (tools/) or the data changed, so restart it
+    return 1 if left else 0  # nothing moved: still behind is an error, already current is not
 
 
 if __name__ == "__main__":
