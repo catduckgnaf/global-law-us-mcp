@@ -12,23 +12,57 @@ Configuration (environment):
   JURISDICTIONS    space-separated names passed to tools/countries.py (default "united-states puerto-rico")
   EXTRA_CORPORA    extra names to check out, for example case law corpora (default none)
   NO_FILES_CORPORA corpora to add as history only (countries.py add --no-files)
+  OVERLAY_CORPORA  space-separated `path=url` pairs: corpora that are not in upstream but are served anyway (default: the
+                   U.S. Sentencing Guidelines). Each is recorded as a submodule in one local commit on top of upstream
+                   main, pinned to the HEAD of the corpus repo's default branch at every update. An empty value turns
+                   overlays off. A path upstream already lists in its own .gitmodules is skipped: upstream wins.
+  GLOBAL_LAW_UPSTREAM  the upstream root repository (default https://github.com/lexifina/global-law.git; tests point
+                   it at a local repository)
+  GLOBAL_LAW_ALLOW_FILE_PROTOCOL  test only: set to 1 to let git use local file repositories. Leave it unset otherwise.
 
-The checkout is a read-only mirror: nothing in it is edited by hand, so the root is reset to upstream.
+The checkout is a read-only mirror: nothing in it is edited by hand, so the root is reset to upstream, and the overlay
+commit is made again on top of it. The commit message carries `Overlay-base: <sha>`, the upstream commit it sits on;
+update compares that commit, not HEAD, with the fetched upstream main.
 Standard library only.
 """
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
-UPSTREAM = "https://github.com/lexifina/global-law.git"
+UPSTREAM = os.environ.get("GLOBAL_LAW_UPSTREAM") or "https://github.com/lexifina/global-law.git"
+DEFAULT_OVERLAYS = (
+    "united-states/federal/sentencing-guidelines="
+    "https://github.com/catduckgnaf/united-states-sentencing-guidelines-law.git"
+)
 CLONE = Path(os.environ.get("GLOBAL_LAW_DIR", "/data/global-law"))
 JURIS = os.environ.get("JURISDICTIONS", "united-states puerto-rico").split()
 EXTRA = os.environ.get("EXTRA_CORPORA", "").split()
 NO_FILES = os.environ.get("NO_FILES_CORPORA", "").split()
-GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never", "-c", "safe.directory=*"]
+# Test only: GLOBAL_LAW_ALLOW_FILE_PROTOCOL=1 lets git read local file repositories (submodules, ls-remote).
+FILE_PROTOCOL = "always" if os.environ.get("GLOBAL_LAW_ALLOW_FILE_PROTOCOL") == "1" else "never"
+GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", f"protocol.file.allow={FILE_PROTOCOL}", "-c", "safe.directory=*"]
+IDENTITY = ["-c", "user.name=global-law-us-mcp", "-c", "user.email=overlay@global-law-us-mcp.invalid",
+            "-c", "commit.gpgsign=false"]
+TRAILER = re.compile(r"^Overlay-base: ([0-9a-f]{40})$", re.M)
+
+
+def parse_overlays(raw: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in raw.split():
+        path, sep, url = item.partition("=")
+        path = path.strip("/")
+        if not sep or not path or not url:
+            print(f"[global-law-us] ignoring malformed OVERLAY_CORPORA entry {item!r} (want path=url)", flush=True)
+            continue
+        out[path] = url
+    return out
+
+
+OVERLAYS = parse_overlays(os.environ.get("OVERLAY_CORPORA", DEFAULT_OVERLAYS))
 
 
 def log(msg: str) -> None:
@@ -50,7 +84,108 @@ def countries(*args: str) -> None:
 
 def top_dirs() -> list[str]:
     """Top-level folders of the configured names, for scoping submodule commands."""
-    return sorted({n.split("/")[0] for n in JURIS + EXTRA + NO_FILES if "/" in n or (CLONE / n).is_dir()})
+    names = JURIS + EXTRA + NO_FILES + list(OVERLAYS)
+    return sorted({n.split("/")[0] for n in names if "/" in n or (CLONE / n).is_dir()})
+
+
+def upstream_base() -> str:
+    """The upstream commit HEAD is based on: HEAD itself, or the first parent of our overlay commit."""
+    head = git("rev-parse", "HEAD")
+    m = TRAILER.search(git("log", "-1", "--format=%B", "HEAD"))
+    if m and git("rev-parse", "HEAD^", check=False) == m.group(1):
+        return m.group(1)
+    return head
+
+
+def overlay_pins(base: str) -> dict[str, str]:
+    """Gitlinks the overlay commit adds on top of `base` (empty when HEAD is plain upstream)."""
+    if git("rev-parse", "HEAD") == base:
+        return {}
+    pins = {}
+    for line in git("diff-tree", "-r", "--no-commit-id", base, "HEAD").splitlines():
+        meta, _, path = line.partition("\t")
+        fields = meta.lstrip(":").split()
+        if len(fields) >= 4 and fields[1] == "160000" and path in OVERLAYS:
+            pins[path] = fields[3]
+    return pins
+
+
+def upstream_lists(base: str, path: str) -> bool:
+    mods = git("config", "--blob", f"{base}:.gitmodules", "--get-regexp", r"^submodule\..*\.path$", check=False)
+    listed = {line.partition(" ")[2].strip() for line in mods.splitlines()}
+    return path in listed or bool(git("ls-tree", base, "--", path, check=False))
+
+
+def remote_head(url: str) -> str | None:
+    try:
+        done = subprocess.run([*GIT, "ls-remote", url, "HEAD"], capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        log(f"cannot reach {url}: {err}")
+        return None
+    sha = done.stdout.split()[0] if done.returncode == 0 and done.stdout.split() else ""
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        log(f"cannot read HEAD of {url}: {done.stderr.strip() or 'no HEAD'}")
+        return None
+    return sha
+
+
+def plan_overlay(base: str, previous: dict[str, str]) -> dict[str, str]:
+    """The gitlinks the overlay commit should hold on `base`. An unreachable overlay repo keeps its previous pin."""
+    pins = {}
+    for path, url in OVERLAYS.items():
+        if upstream_lists(base, path):
+            log(f"overlay {path}: upstream already lists it, skipped (upstream wins)")
+            continue
+        sha = remote_head(url) or previous.get(path)
+        if sha:
+            pins[path] = sha
+        else:
+            log(f"overlay {path}: no pin available, skipped for now")
+    return pins
+
+
+def overlay_stale(base: str, previous: dict[str, str]) -> tuple[bool, dict[str, str]]:
+    pins = plan_overlay(base, previous)
+    plain = git("rev-parse", "HEAD") == base
+    return (pins != previous or plain == bool(pins)), pins
+
+
+def build_overlay(base: str, pins: dict[str, str]) -> None:
+    """Make HEAD = one local commit on `base` adding each gitlink and its .gitmodules block (none when no pins)."""
+    git("reset", "--hard", "--no-recurse-submodules", base)
+    if not pins:
+        return
+    mods = git("show", f"{base}:.gitmodules", check=False) if git("ls-tree", base, "--", ".gitmodules") else ""
+    mods = mods + "\n" if mods and not mods.endswith("\n") else mods
+    for path in pins:
+        mods += f'[submodule "{path}"]\n\tpath = {path}\n\turl = {OVERLAYS[path]}\n'
+    (CLONE / ".gitmodules").write_text(mods, encoding="utf-8")
+    git("add", ".gitmodules")
+    for path, sha in pins.items():
+        git("update-index", "--add", "--cacheinfo", f"160000,{sha},{path}")
+    git(*IDENTITY, "commit", "-q", "-m", "Local overlay: " + " ".join(pins), "-m", f"Overlay-base: {base}")
+    log(f"overlay commit on {base[:8]}: " + ", ".join(f"{p} {s[:8]}" for p, s in pins.items()))
+
+
+def checkout_overlay(pins: dict[str, str]) -> None:
+    for path in pins:
+        git("submodule", "sync", "--", path, check=False)
+        out = git("submodule", "update", "--init", "--filter=blob:none", "--", path, check=False)
+        if git("-C", path, "rev-parse", "HEAD", check=False) != pins[path]:
+            log(f"overlay {path}: checkout failed, will retry at the next update: {out[-300:]}")
+
+
+def apply_overlay(previous: dict[str, str] | None = None) -> bool:
+    """Bring the overlay commit in line with the overlay repos; whether HEAD changed."""
+    base = upstream_base()
+    previous = overlay_pins(base) if previous is None else previous
+    stale, pins = overlay_stale(base, previous)
+    if not stale:
+        return False
+    build_overlay(base, pins)
+    checkout_overlay(pins)
+    return True
 
 
 def init() -> int:
@@ -65,30 +200,44 @@ def init() -> int:
     countries("add", *JURIS, *EXTRA)
     if NO_FILES:
         countries("add", "--no-files", *NO_FILES)
+    # The overlay commit comes before `only`: countries.py reads the corpora from HEAD's gitlinks and .gitmodules, so a
+    # corpus recorded there is served although manifest.json does not list it.
+    apply_overlay()
+    overlay = list(overlay_pins(upstream_base()))
     # Case law is served only when named, so the extra corpora are part of the served set too.
-    countries("only", *JURIS, *EXTRA, *NO_FILES)
+    countries("only", *JURIS, *EXTRA, *NO_FILES, *overlay)
     log(f"ready at {git('rev-parse', '--short=8', 'HEAD')}")
     return 0
 
 
 def update() -> int:
     before = git("rev-parse", "HEAD")
+    base = upstream_base()
+    previous = overlay_pins(base)
     git("fetch", "--depth=1", "--filter=blob:none", "origin", "main")
     after = git("rev-parse", "FETCH_HEAD")
-    if before == after:
-        log(f"root unchanged at {before[:8]}")
-        return 0
-    git("reset", "--hard", "--no-recurse-submodules", "FETCH_HEAD")
+    if after == base:
+        stale, pins = overlay_stale(base, previous)
+        if not stale:
+            log(f"root unchanged at {base[:8]}")
+            return 0
+        build_overlay(base, pins)
+        checkout_overlay(pins)
+        log(f"overlay changed on root {base[:8]}")
+    else:
+        git("reset", "--hard", "--no-recurse-submodules", "FETCH_HEAD")
+        apply_overlay(previous)
+        log(f"root {base[:8]} -> {after[:8]}")
     scope = top_dirs() or JURIS
     todo = [l for l in git("submodule", "status", "--", *scope).splitlines() if l[:1] == "+"]
-    log(f"root {before[:8]} -> {after[:8]}; corpora to advance: {len(todo)}")
+    log(f"{before[:8]} -> {git('rev-parse', 'HEAD')[:8]}; corpora to advance: {len(todo)}")
     if todo:
         git("submodule", "update", "--jobs", "3", "--", *[l.split()[1] for l in todo], check=False)
     left = [l.split()[1] for l in git("submodule", "status", "--", *scope).splitlines() if l[:1] in "+U"]
     if left:
         log("still out of step: " + ", ".join(left))
         return 1
-    return 10  # the root moved: the server code (tools/) or the pins changed, so restart it
+    return 10  # the root or an overlay pin moved: the server code (tools/) or the pins changed, so restart it
 
 
 if __name__ == "__main__":
