@@ -1,7 +1,7 @@
 #!/bin/sh
 # Prepare the U.S.-only global-law checkout, serve it over Streamable HTTP (and SSE) through mcp-proxy,
-# and keep it current: every UPDATE_INTERVAL_HOURS the checkout follows upstream main, and the server
-# restarts when anything moved. UPDATE_INTERVAL_HOURS=0 disables updates.
+# and keep it current: about a minute after each start, then every UPDATE_INTERVAL_HOURS, the checkout follows
+# upstream main, and the server restarts when anything moved. UPDATE_INTERVAL_HOURS=0 disables updates.
 set -u
 
 PORT="${PORT:-8096}"
@@ -42,9 +42,10 @@ if [ "$INTERVAL_H" -le 0 ] 2>/dev/null; then
 fi
 
 interval=$((INTERVAL_H * 3600))
+delay=60  # first update: soon after start, so a restarted container does not wait a full interval
 while :; do
   waited=0
-  while [ "$waited" -lt "$interval" ]; do
+  while [ "$waited" -lt "$delay" ]; do
     if ! kill -0 "$PID" 2>/dev/null; then
       wait "$PID"; rc=$?
       log "mcp-proxy exited ($rc)"; exit "$rc"
@@ -53,6 +54,7 @@ while :; do
     waited=$((waited + 60))
   done
   python3 /app/update.py update; rc=$?
+  delay=$interval
   case "$rc" in
     0) ;;
     10) log "checkout moved; restarting the server"; stop; start ;;

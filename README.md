@@ -29,7 +29,7 @@ On Unraid, install **Global Law US MCP** from Community Applications after addin
 | `JURISDICTIONS` | `united-states puerto-rico` | Names passed to `tools/countries.py add` and `only`: country folders, levels such as `united-states/federal`, or corpus paths. Only these are served. |
 | `EXTRA_CORPORA` | empty | More corpora to check out, usually case law, for example `united-states/connecticut/caselaw united-states/supreme-court/caselaw`. Case law is only added when named. |
 | `NO_FILES_CORPORA` | empty | Corpora to add as history only (`countries.py add --no-files`), which is much faster for very large case law sets. |
-| `UPDATE_INTERVAL_HOURS` | `24` | How often the checkout follows upstream `main`. The server restarts after an update that moved anything. `0` disables updates. |
+| `UPDATE_INTERVAL_HOURS` | `24` | How often the checkout follows upstream `main`; the first update runs about a minute after each start. The server restarts after an update that moved anything. `0` disables updates. |
 | `ALLOWED_HOSTS` | empty | Space-separated `host:port` values clients use to reach the server, for example `myserver:8096 tower:8096`. Required for access from other machines. |
 | `MCP_PROXY_AUTH_TOKEN` | empty | Optional shared bearer token. When set, every request needs `Authorization: Bearer <token>`. |
 | `PORT` | `8096` | Port inside the container. |
