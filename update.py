@@ -16,6 +16,9 @@ Configuration (environment):
                    U.S. Sentencing Guidelines). Each is recorded as a submodule in one local commit on top of upstream
                    main, pinned to the HEAD of the corpus repo's default branch at every update. An empty value turns
                    overlays off. A path upstream already lists in its own .gitmodules is skipped: upstream wins.
+  SERVER_PATCHES   folder of *.patch files (git diff format) applied to upstream's own files in the same local commit, in
+                   name order (default none). All of them apply and tools/*.py still compiles, or none is used and
+                   upstream's code is served as it is; the log says which.
   GLOBAL_LAW_UPSTREAM  the upstream root repository (default https://github.com/lexifina/global-law.git; tests point
                    it at a local repository)
   GLOBAL_LAW_ALLOW_FILE_PROTOCOL  test only: set to 1 to let git use local file repositories. Leave it unset otherwise.
@@ -27,6 +30,7 @@ Standard library only.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -47,6 +51,8 @@ FILE_PROTOCOL = "always" if os.environ.get("GLOBAL_LAW_ALLOW_FILE_PROTOCOL") == 
 GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", f"protocol.file.allow={FILE_PROTOCOL}", "-c", "safe.directory=*"]
 IDENTITY = ["-c", "user.name=global-law-us-mcp", "-c", "user.email=overlay@global-law-us-mcp.invalid",
             "-c", "commit.gpgsign=false"]
+PATCH_DIR = os.environ.get("SERVER_PATCHES", "")
+PATCH_TRAILER = re.compile(r"^Server-patches: ([0-9a-f]{64}) (applied|refused)$", re.M)
 TRAILER = re.compile(r"^Overlay-base: ([0-9a-f]{40})$", re.M)
 
 
@@ -145,27 +151,76 @@ def plan_overlay(base: str, previous: dict[str, str]) -> dict[str, str]:
     return pins
 
 
+def patch_files() -> list[Path]:
+    return sorted(Path(PATCH_DIR).glob("*.patch")) if PATCH_DIR else []
+
+
+def patch_id() -> str:
+    """One hash over the patches' names and contents; "" when there is none."""
+    files = patch_files()
+    if not files:
+        return ""
+    h = hashlib.sha256()
+    for f in files:
+        data = f.read_bytes()
+        h.update(f"{f.name}\0{len(data)}\0".encode() + data)
+    return h.hexdigest()
+
+
+def recorded_patch_id() -> str:
+    m = PATCH_TRAILER.search(git("log", "-1", "--format=%B"))
+    return m.group(1) if m else ""
+
+
+def apply_patches() -> bool:
+    """Apply every patch to the index and the working tree, or none of them."""
+    files = [str(f.resolve()) for f in patch_files()]
+    done = subprocess.run([*GIT, "apply", "--index", *files], cwd=CLONE, capture_output=True, encoding="utf-8",
+                          errors="replace")
+    if done.returncode:  # git apply is atomic: nothing was changed
+        log(f"server patches do not fit this upstream, serving upstream's code: {done.stderr.strip()[-300:]}")
+        return False
+    for f in sorted((CLONE / "tools").glob("*.py")):
+        try:
+            compile(f.read_text(encoding="utf-8"), str(f), "exec")
+        except (SyntaxError, ValueError) as err:
+            log(f"server patches break {f.name}, serving upstream's code: {err}")
+            back = subprocess.run([*GIT, "apply", "--index", "--reverse", *reversed(files)], cwd=CLONE)
+            if back.returncode:
+                raise SystemExit("server patches could not be taken back out")
+            return False
+    log("server patches applied: " + ", ".join(Path(f).name for f in files))
+    return True
+
+
 def overlay_stale(base: str, previous: dict[str, str]) -> tuple[bool, dict[str, str]]:
     pins = plan_overlay(base, previous)
     plain = git("rev-parse", "HEAD") == base
-    return (pins != previous or plain == bool(pins)), pins
+    want = patch_id()
+    return (pins != previous or plain == bool(pins or want) or recorded_patch_id() != want), pins
 
 
 def build_overlay(base: str, pins: dict[str, str]) -> None:
-    """Make HEAD = one local commit on `base` adding each gitlink and its .gitmodules block (none when no pins)."""
+    """Make HEAD = one local commit on `base` adding each gitlink and its .gitmodules block, and the server
+    patches (no commit when there are neither)."""
     git("reset", "--hard", "--no-recurse-submodules", base)
-    if not pins:
+    patches = patch_id()
+    if not pins and not patches:
         return
-    mods = git("show", f"{base}:.gitmodules", check=False) if git("ls-tree", base, "--", ".gitmodules") else ""
-    mods = mods + "\n" if mods and not mods.endswith("\n") else mods
-    for path in pins:
-        mods += f'[submodule "{path}"]\n\tpath = {path}\n\turl = {OVERLAYS[path]}\n'
-    (CLONE / ".gitmodules").write_text(mods, encoding="utf-8")
-    git("add", ".gitmodules")
-    for path, sha in pins.items():
-        git("update-index", "--add", "--cacheinfo", f"160000,{sha},{path}")
-    git(*IDENTITY, "commit", "-q", "-m", "Local overlay: " + " ".join(pins), "-m", f"Overlay-base: {base}")
-    log(f"overlay commit on {base[:8]}: " + ", ".join(f"{p} {s[:8]}" for p, s in pins.items()))
+    trailers = f"Overlay-base: {base}"
+    if patches:  # a refused set is recorded too, so it is tried again only when upstream or the patches change
+        trailers += f"\nServer-patches: {patches} {'applied' if apply_patches() else 'refused'}"
+    if pins:
+        mods = git("show", f"{base}:.gitmodules", check=False) if git("ls-tree", base, "--", ".gitmodules") else ""
+        mods = mods + "\n" if mods and not mods.endswith("\n") else mods
+        for path in pins:
+            mods += f'[submodule "{path}"]\n\tpath = {path}\n\turl = {OVERLAYS[path]}\n'
+        (CLONE / ".gitmodules").write_text(mods, encoding="utf-8")
+        git("add", ".gitmodules")
+        for path, sha in pins.items():
+            git("update-index", "--add", "--cacheinfo", f"160000,{sha},{path}")
+    git(*IDENTITY, "commit", "-q", "--allow-empty", "-m", "Local overlay: " + (" ".join(pins) or "server patches"), "-m", trailers)
+    log(f"overlay commit on {base[:8]}: " + (", ".join(f"{p} {s[:8]}" for p, s in pins.items()) or "server patches only"))
 
 
 def checkout_overlay(pins: dict[str, str]) -> list[str]:

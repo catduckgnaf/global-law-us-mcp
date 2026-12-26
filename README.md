@@ -35,6 +35,7 @@ On Unraid, install **Global Law US MCP** from Community Applications after addin
 | `PORT` | `8096` | Port inside the container. |
 | `GLOBAL_LAW_DIR` | `/data/global-law` | Checkout location inside the container. |
 | `OVERLAY_CORPORA` | `united-states/federal/sentencing-guidelines=https://github.com/catduckgnaf/united-states-sentencing-guidelines-law.git` | Space-separated `path=url` pairs of extra corpora served on top of upstream. An empty value turns the overlay off. |
+| `SERVER_PATCHES` | empty | Folder inside the container with `*.patch` files (`git diff` format) to apply to upstream's own files after each update. All of them apply and `tools/*.py` still compiles, or none is used and upstream's code is served; the log says which. |
 | `GLOBAL_LAW_UPSTREAM` | `https://github.com/lexifina/global-law.git` | Upstream root repository. Change it only to follow a mirror or fork. |
 
 There is no built-in TLS or user management. Keep it on a trusted network, set a token, or put it behind a reverse proxy.
